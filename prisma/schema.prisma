@@ -1,0 +1,332 @@
+// ==============================================================================
+// MOHANLAL & SONS EXIM PRIVATE LIMITED - PRISMA DATABASE SCHEMA
+// Enterprise PostgreSQL schema for international agricultural B2B export operations
+// ==============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------------------------------
+// 1. AUTHENTICATION & ACCESS CONTROL (Admin Users, Roles, Activity Logs)
+// ------------------------------------------------------------------------------
+
+model Role {
+  id          String      @id @default(cuid())
+  name        String      @unique // e.g. "SUPER_ADMIN", "EXPORT_SALES_MANAGER", "DOCUMENTATION_OFFICER", "QUALITY_LEAD"
+  label       String      // Display label
+  description String?
+  permissions Json        // Array of granted permissions
+  users       AdminUser[]
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@map("roles")
+}
+
+model AdminUser {
+  id                   String                 @id @default(cuid())
+  email                String                 @unique
+  passwordHash         String
+  name                 String
+  roleId               String
+  role                 Role                   @relation(fields: [roleId], references: [id])
+  isActive             Boolean                @default(true)
+  lastLoginAt          DateTime?
+  activityLogs         ActivityLog[]
+  statusHistories      EnquiryStatusHistory[]
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+
+  @@index([email])
+  @@index([roleId])
+  @@map("admin_users")
+}
+
+model ActivityLog {
+  id         String     @id @default(cuid())
+  userId     String?
+  user       AdminUser? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String     // e.g. "CREATE_PRODUCT", "UPDATE_ENQUIRY_STATUS", "EXPORT_CSV"
+  entityType String     // e.g. "Product", "Enquiry", "Certificate", "Setting"
+  entityId   String?
+  details    Json?      // Snapshot or context parameters
+  ipAddress  String?
+  createdAt  DateTime   @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("activity_logs")
+}
+
+// ------------------------------------------------------------------------------
+// 2. PRODUCT CATALOGUE & MULTILINGUAL COMMODITY DATA
+// ------------------------------------------------------------------------------
+
+model ProductCategory {
+  id           String                @id @default(cuid())
+  name         String                @unique
+  slug         String                @unique
+  description  String?
+  displayOrder Int                   @default(0)
+  status       String                @default("Active") // "Active", "Planned"
+  products     Product[]
+  translations CategoryTranslation[]
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  @@index([slug])
+  @@map("product_categories")
+}
+
+model CategoryTranslation {
+  id          String          @id @default(cuid())
+  categoryId  String
+  category    ProductCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  locale      String          // "ar", "hi", "fr", "es", "ru", "zh", "pt", "ja", "de"
+  name        String
+  description String?
+  isReviewed  Boolean         @default(false)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@unique([categoryId, locale])
+  @@index([locale])
+  @@map("category_translations")
+}
+
+model Product {
+  id                 String               @id @default(cuid())
+  name               String
+  slug               String               @unique
+  categoryId         String
+  category           ProductCategory      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  shortDescription   String
+  description        String
+  origin             String               // e.g. "India (Madhya Pradesh / Maharashtra)"
+  variety            String               // e.g. "Yamuna Safed (G-2), Ooty Garlic"
+  sizeGrading        String               // e.g. "40mm+, 45-60mm, 50mm+"
+  qualityParameters  String
+  packagingOptions   Json                 // Array of packaging specs e.g. ["20kg Leno Mesh Bags", "10kg Cartons"]
+  moq                String               // Minimum Order Quantity
+  containerCapacity  String               // e.g. "28 Metric Tons in 40ft Reefer"
+  seasonality        String
+  peakSeasonMonths   Json?                // Array e.g. ["Feb", "Mar", "Apr", "May"]
+  storageTemperature String               // e.g. "-1°C to +1°C with 65% RH"
+  shelfLife          String
+  status             String               @default("Active") // "Active", "Planned", "Seasonal Low", "Draft"
+  isPlanned          Boolean              @default(false)
+  images             ProductImage[]
+  translations       ProductTranslation[]
+  enquiries          Enquiry[]
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  @@index([slug])
+  @@index([categoryId])
+  @@index([status])
+  @@map("products")
+}
+
+model ProductImage {
+  id                 String   @id @default(cuid())
+  productId          String
+  product            Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  url                String
+  cloudinaryPublicId String?
+  altText            String?
+  isPrimary          Boolean  @default(false)
+  displayOrder       Int      @default(0)
+  createdAt          DateTime @default(now())
+
+  @@index([productId])
+  @@map("product_images")
+}
+
+model ProductTranslation {
+  id               String   @id @default(cuid())
+  productId        String
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  locale           String   // e.g. "ar", "hi", "fr", "es"
+  name             String
+  shortDescription String
+  description      String
+  variety          String?
+  sizeGrading      String?
+  packagingOptions Json?
+  isReviewed       Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([productId, locale])
+  @@index([locale])
+  @@map("product_translations")
+}
+
+// ------------------------------------------------------------------------------
+// 3. B2B BUYER ENQUIRIES, RFQ ENGINE & STATUS AUDIT
+// ------------------------------------------------------------------------------
+
+model Enquiry {
+  id              String                 @id @default(cuid())
+  refNo           String                 @unique // e.g. "MLE-RFQ-2026-9812"
+  buyerName       String
+  companyName     String
+  country         String
+  email           String
+  phone           String
+  whatsapp        String?
+  productId       String?
+  productRel      Product?               @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName     String                 // Redundant capture for historic immutable record
+  quantity        String                 // Volume in MT / Containers
+  packaging       String
+  destinationPort String
+  message         String
+  status          String                 @default("New") // "New", "Contacted", "Quotation Sent", "Under Discussion", "Converted", "Closed"
+  internalNotes   String?
+  ipAddress       String?
+  attachments     EnquiryAttachment[]
+  statusHistory   EnquiryStatusHistory[]
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  @@index([refNo])
+  @@index([status])
+  @@index([email])
+  @@index([createdAt])
+  @@map("enquiries")
+}
+
+model EnquiryAttachment {
+  id                 String   @id @default(cuid())
+  enquiryId          String
+  enquiry            Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  fileName           String
+  fileUrl            String
+  fileSize           Int      // bytes
+  fileType           String   // MIME type
+  cloudinaryPublicId String?
+  createdAt          DateTime @default(now())
+
+  @@index([enquiryId])
+  @@map("enquiry_attachments")
+}
+
+model EnquiryStatusHistory {
+  id             String     @id @default(cuid())
+  enquiryId      String
+  enquiry        Enquiry    @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  previousStatus String
+  newStatus      String
+  changedById    String?
+  changedByUser  AdminUser? @relation(fields: [changedById], references: [id], onDelete: SetNull)
+  notes          String?
+  createdAt      DateTime   @default(now())
+
+  @@index([enquiryId])
+  @@map("enquiry_status_history")
+}
+
+// ------------------------------------------------------------------------------
+// 4. CERTIFICATES, CMS CONTENT, HERO BANNERS & NEWS
+// ------------------------------------------------------------------------------
+
+model Certificate {
+  id                 String   @id @default(cuid())
+  title              String
+  issuingAuthority   String
+  type               String   // "Statutory", "Food Safety", "Tax / Corporate", "Per Consignment"
+  status             String   @default("Verified & On File")
+  validityDetails    String
+  fileUrl            String?
+  cloudinaryPublicId String?
+  displayOrder       Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@map("certificates")
+}
+
+model WebsiteBanner {
+  id                 String   @id @default(cuid())
+  title              String
+  subtitle           String?
+  imageUrl           String
+  cloudinaryPublicId String?
+  pageTarget         String   @default("Homepage Primary")
+  ctaText            String?  @default("Explore Products")
+  ctaLink            String?  @default("/products")
+  displayOrder       Int      @default(0)
+  status             String   @default("Active") // "Active", "Inactive"
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@map("website_banners")
+}
+
+model WebsiteContent {
+  id           String               @id @default(cuid())
+  pageSlug     String               // e.g. "/", "/about", "/quality"
+  sectionKey   String               // e.g. "hero", "introduction", "mission"
+  headline     String
+  body         String
+  metadata     Json?
+  translations WebsiteTranslation[]
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  @@unique([pageSlug, sectionKey])
+  @@index([pageSlug])
+  @@map("website_content")
+}
+
+model WebsiteTranslation {
+  id         String         @id @default(cuid())
+  contentId  String
+  content    WebsiteContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  locale     String         // "ar", "hi", "fr", etc.
+  headline   String
+  body       String
+  isReviewed Boolean        @default(false)
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  @@unique([contentId, locale])
+  @@index([locale])
+  @@map("website_translations")
+}
+
+model NewsArticle {
+  id          String    @id @default(cuid())
+  title       String
+  slug        String    @unique
+  category    String    // "Harvest Seasonality", "Export Operations", etc.
+  summary     String
+  content     String
+  publishedAt DateTime?
+  status      String    @default("Published") // "Published", "Draft"
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([slug])
+  @@index([status])
+  @@map("news_articles")
+}
+
+model SiteSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String
+  description String?
+  isPublic    Boolean  @default(true)
+  updatedAt   DateTime @updatedAt
+
+  @@map("site_settings")
+}
